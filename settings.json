@@ -1,0 +1,21 @@
+﻿{
+    "mascot":  "clawd",
+    "pixelSize":  4,
+    "animSpeed":  1.1,
+    "cpuEnabled":  true,
+    "cpuThreshold":  90,
+    "gpuEnabled":  true,
+    "gpuThreshold":  80,
+    "ramEnabled":  true,
+    "ramThreshold":  75,
+    "diskEnabled":  true,
+    "diskThresholdFreePercent":  15,
+    "bubblesEnabled":  true,
+    "alertCooldownSec":  50,
+    "pollIntervalSec":  5,
+    "autostart":  true,
+    "movePromptChance":  5,
+    "powerSave":  true,
+    "language":  "ru",
+    "newYear":  false
+}

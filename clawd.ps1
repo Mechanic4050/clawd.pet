@@ -1,0 +1,417 @@
+﻿
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$PORT = 8765
+$baseDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$settingsPath = Join-Path $baseDir "settings.json"
+$startupShortcut = Join-Path ([Environment]::GetFolderPath("Startup")) "start-clawd — ярлык.lnk"
+$batPath = Join-Path $baseDir "start-clawd.bat"
+
+$defaultConfig = [ordered]@{
+    mascot = "clawd"; pixelSize = 6; animSpeed = 1.0
+    cpuEnabled = $true; cpuThreshold = 80
+    gpuEnabled = $true; gpuThreshold = 80
+    ramEnabled = $true; ramThreshold = 80
+    diskEnabled = $true; diskThresholdFreePercent = 15
+    bubblesEnabled = $true; alertCooldownSec = 25; pollIntervalSec = 3
+    autostart = (Test-Path $startupShortcut); movePromptChance = 5; powerSave = $false
+    language = "ru"; newYear = $false
+}
+
+function Save-Config($cfg) {
+    try {
+        $obj = [PSCustomObject]@{}
+        foreach ($k in $defaultConfig.Keys) { $obj | Add-Member -NotePropertyName $k -NotePropertyValue $cfg[$k] }
+        ($obj | ConvertTo-Json -Depth 3) | Out-File -FilePath $settingsPath -Encoding UTF8
+        $script:lastSettingsWrite = (Get-Item $settingsPath).LastWriteTime
+    } catch { }
+}
+function Load-Config {
+    $cfg = @{}
+    foreach ($k in $defaultConfig.Keys) { $cfg[$k] = $defaultConfig[$k] }
+    if (Test-Path $settingsPath) {
+        try {
+            $raw = Get-Content $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in $defaultConfig.Keys) {
+                if ($null -ne $raw.PSObject.Properties[$k]) { $cfg[$k] = $raw.$k }
+            }
+        } catch { Save-Config $cfg }
+    } else { Save-Config $cfg }
+    return $cfg
+}
+function Set-Autostart($enable) {
+    try {
+        if ($enable) {
+            if (-not (Test-Path $startupShortcut) -and (Test-Path $batPath)) {
+                $ws = New-Object -ComObject WScript.Shell
+                $sc = $ws.CreateShortcut($startupShortcut)
+                $sc.TargetPath = $batPath; $sc.WorkingDirectory = $baseDir; $sc.Save()
+            }
+        } else {
+            Get-ChildItem ([Environment]::GetFolderPath("Startup")) -Filter "*clawd*.lnk" -ErrorAction SilentlyContinue | Remove-Item -Force
+        }
+    } catch { }
+}
+
+$script:L = @{
+    ru = @{
+        settingsTitle = "Настройки"; appearance = "Внешний вид"; mascot = "Маскот:"; size = "Размер (P):"
+        speed = "Скорость анимации:"; language = "Язык:"; newYear = "Новогодний режим"
+        monitoring = "Мониторинг и пороги (%)"; cpu = "CPU (порог %)"; gpu = "GPU (порог %)"; ram = "RAM (порог %)"
+        disk = "Диск (мин. свободно %)"; behavior = "Поведение и энергосбережение"
+        bubbles = "Показывать речевые облачка"; autostart = "Автозапуск с Windows"; powerSave = "Режим энергосбережения"
+        cooldown = "Интервал облачков (сек):"; poll = "Частота опроса (сек):"; movePrompt = "Шанс просьбы перетащить (%):"
+        reset = "Сбросить по умолчанию"; done = "Готово"
+        playing = "Играем?"; good = "Красава!"; thanks = "Спасибо!"
+        cpuAlert = "Проц кипит руби компутер!"; critical = "КРИТИЧЕСКАЯ НАГРУЗКА!"
+        portBusy = "Порт {0} занят. Возможно, Clawd уже запущен."
+    }
+    en = @{
+        settingsTitle = "Settings"; appearance = "Appearance"; mascot = "Mascot:"; size = "Size (P):"
+        speed = "Animation speed:"; language = "Language:"; newYear = "New Year mode"
+        monitoring = "Monitoring and thresholds (%)"; cpu = "CPU (threshold %)"; gpu = "GPU (threshold %)"; ram = "RAM (threshold %)"
+        disk = "Disk (min. free %)"; behavior = "Behavior and power saving"
+        bubbles = "Show speech bubbles"; autostart = "Start with Windows"; powerSave = "Power saving mode"
+        cooldown = "Bubble interval (sec):"; poll = "Polling interval (sec):"; movePrompt = "Chance to ask to be moved (%):"
+        reset = "Reset to defaults"; done = "Done"
+        playing = "Gaming?"; good = "Nice one!"; thanks = "Thanks!"
+        cpuAlert = "CPU is boiling, turn the computer off!"; critical = "CRITICAL LOAD!"
+        portBusy = "Port {0} is busy. Clawd may already be running."
+    }
+}
+function T($k) {
+    $lang = [string]$script:cfg.language
+    if (-not $script:L.ContainsKey($lang)) { $lang = "ru" }
+    return $script:L[$lang][$k]
+}
+
+$script:lastSettingsWrite = [DateTime]::MinValue
+$script:cfg = Load-Config
+$script:P = [int]$script:cfg.pixelSize
+$script:MASCOT = [string]$script:cfg.mascot
+$orange = [System.Drawing.ColorTranslator]::FromHtml("#D97757")
+$crabRed = [System.Drawing.ColorTranslator]::FromHtml("#E04F3E")
+$dark = [System.Drawing.ColorTranslator]::FromHtml("#2b1208")
+$key = [System.Drawing.Color]::FromArgb(1, 1, 1)
+
+$script:state = "idle"; $script:customMsg = ""; $script:since = [DateTime]::Now
+$script:t0 = [DateTime]::Now; $script:dragX = 0; $script:dragY = 0; $script:ox = 0; $script:oy = 0
+$script:settingsForm = $null
+
+$form = New-Object System.Windows.Forms.Form
+$form.FormBorderStyle = "None"; $form.TopMost = $true; $form.ShowInTaskbar = $false
+$form.BackColor = $key; $form.TransparencyKey = $key
+$form.Size = New-Object System.Drawing.Size(270, 290); $form.StartPosition = "Manual"
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.Location = New-Object System.Drawing.Point(($wa.Right - 300), ($wa.Bottom - 310))
+$flags = [System.Reflection.BindingFlags]"NonPublic,Instance"
+[System.Windows.Forms.Form].GetProperty("DoubleBuffered", $flags).SetValue($form, $true, $null)
+
+
+function Open-SettingsWindow {
+    if ($null -ne $script:settingsForm -and -not $script:settingsForm.IsDisposed) { $script:settingsForm.Activate(); return }
+    $sf = New-Object System.Windows.Forms.Form
+    $sf.Text = "Clawd — " + (T "settingsTitle"); $sf.Size = New-Object System.Drawing.Size(370, 625)
+    $sf.FormBorderStyle = "FixedDialog"; $sf.MaximizeBox = $false; $sf.MinimizeBox = $false
+    $sf.StartPosition = "CenterScreen"; $sf.BackColor = [System.Drawing.Color]::FromArgb(34, 30, 28)
+    $sf.ForeColor = [System.Drawing.Color]::White; $sf.Font = New-Object System.Drawing.Font("Segoe UI", 9); $sf.TopMost = $true
+    $script:y = 12
+    function Add-Header($txt) {
+        $lbl = New-Object System.Windows.Forms.Label; $lbl.Text = $txt; $lbl.ForeColor = $orange
+        $lbl.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+        $lbl.Location = New-Object System.Drawing.Point(14, $script:y); $lbl.AutoSize = $true; $sf.Controls.Add($lbl); $script:y += 22
+    }
+    function Add-Check($txt, $keyName) {
+        $cb = New-Object System.Windows.Forms.CheckBox; $cb.Text = $txt; $cb.Checked = [bool]$script:cfg[$keyName]
+        $cb.Tag = $keyName; $cb.Location = New-Object System.Drawing.Point(18, $script:y); $cb.Size = New-Object System.Drawing.Size(210, 22)
+        $cb.Add_CheckedChanged({ param($s, $e)
+            $k = $s.Tag; $script:cfg[$k] = $s.Checked
+            if ($k -eq "autostart") { Set-Autostart $s.Checked }
+            Save-Config $script:cfg; Apply-RuntimeSettings
+        })
+        $sf.Controls.Add($cb)
+    }
+    function Add-Num($x, $min, $max, $step, $dec, $keyName) {
+        $num = New-Object System.Windows.Forms.NumericUpDown
+        $num.Minimum = $min; $num.Maximum = $max; $num.Increment = $step; $num.DecimalPlaces = $dec
+        $num.Value = [decimal]$script:cfg[$keyName]; $num.Tag = @($keyName, $dec)
+        $num.Location = New-Object System.Drawing.Point($x, ($script:y - 2)); $num.Size = New-Object System.Drawing.Size(75, 22)
+        $num.BackColor = [System.Drawing.Color]::FromArgb(50, 45, 42); $num.ForeColor = [System.Drawing.Color]::White
+        $num.Add_ValueChanged({ param($s, $e)
+            $k = $s.Tag[0]; $d = $s.Tag[1]
+            $script:cfg[$k] = if ($d -eq 0) { [int]$s.Value } else { [double]$s.Value }
+            Save-Config $script:cfg; Apply-RuntimeSettings
+        })
+        $sf.Controls.Add($num)
+    }
+    Add-Header (T "appearance")
+    $lblM = New-Object System.Windows.Forms.Label; $lblM.Text = (T "mascot"); $lblM.Location = New-Object System.Drawing.Point(18, ($script:y+3)); $lblM.AutoSize = $true; $sf.Controls.Add($lblM)
+    $cmb = New-Object System.Windows.Forms.ComboBox; $cmb.DropDownStyle = "DropDownList"; $cmb.Items.AddRange(@("clawd", "crab", "spark"))
+    $cmb.SelectedItem = [string]$script:cfg.mascot; $cmb.Location = New-Object System.Drawing.Point(150, $script:y); $cmb.Size = New-Object System.Drawing.Size(120, 24)
+    $cmb.Add_SelectedIndexChanged({ param($s, $e); $script:cfg["mascot"] = $s.SelectedItem.ToString(); Save-Config $script:cfg; Apply-RuntimeSettings })
+    $sf.Controls.Add($cmb); $script:y += 28
+    $lblP = New-Object System.Windows.Forms.Label; $lblP.Text = (T "size"); $lblP.Location = New-Object System.Drawing.Point(18, ($script:y+2)); $lblP.AutoSize = $true; $sf.Controls.Add($lblP)
+    Add-Num 150 3 20 1 0 "pixelSize"; $script:y += 28
+    $lblS = New-Object System.Windows.Forms.Label; $lblS.Text = (T "speed"); $lblS.Location = New-Object System.Drawing.Point(18, ($script:y+2)); $lblS.AutoSize = $true; $sf.Controls.Add($lblS)
+    Add-Num 150 0.2 3.0 0.1 1 "animSpeed"; $script:y += 28
+    $lblL = New-Object System.Windows.Forms.Label; $lblL.Text = (T "language"); $lblL.Location = New-Object System.Drawing.Point(18, ($script:y+3)); $lblL.AutoSize = $true; $sf.Controls.Add($lblL)
+    $cmbL = New-Object System.Windows.Forms.ComboBox; $cmbL.DropDownStyle = "DropDownList"; $cmbL.Items.AddRange(@("Русский", "English"))
+    $cmbL.SelectedIndex = $(if ([string]$script:cfg.language -eq "en") { 1 } else { 0 })
+    $cmbL.Location = New-Object System.Drawing.Point(150, $script:y); $cmbL.Size = New-Object System.Drawing.Size(120, 24)
+    $cmbL.Add_SelectedIndexChanged({ param($s, $e)
+        $script:cfg["language"] = $(if ($s.SelectedIndex -eq 1) { "en" } else { "ru" })
+        Save-Config $script:cfg; Apply-RuntimeSettings
+        $f = $s.FindForm()
+        $sb = { $f.Close(); Open-SettingsWindow }.GetNewClosure()
+        $f.BeginInvoke([System.Action]$sb) | Out-Null
+    })
+    $sf.Controls.Add($cmbL); $script:y += 28
+    Add-Check (T "newYear") "newYear"; $script:y += 32
+    Add-Header (T "monitoring")
+    Add-Check (T "cpu") "cpuEnabled"; Add-Num 240 50 99 5 0 "cpuThreshold"; $script:y += 26
+    Add-Check (T "gpu") "gpuEnabled"; Add-Num 240 50 99 5 0 "gpuThreshold"; $script:y += 26
+    Add-Check (T "ram") "ramEnabled"; Add-Num 240 50 99 5 0 "ramThreshold"; $script:y += 26
+    Add-Check (T "disk") "diskEnabled"; Add-Num 240 2 50 1 0 "diskThresholdFreePercent"; $script:y += 32
+    Add-Header (T "behavior")
+    Add-Check (T "bubbles") "bubblesEnabled"; $script:y += 25
+    Add-Check (T "autostart") "autostart"; $script:y += 25
+    Add-Check (T "powerSave") "powerSave"; $script:y += 28
+    $lblI = New-Object System.Windows.Forms.Label; $lblI.Text = (T "cooldown"); $lblI.Location = New-Object System.Drawing.Point(18, ($script:y+2)); $lblI.AutoSize = $true; $sf.Controls.Add($lblI)
+    Add-Num 240 5 300 5 0 "alertCooldownSec"; $script:y += 26
+    $lblPoll = New-Object System.Windows.Forms.Label; $lblPoll.Text = (T "poll"); $lblPoll.Location = New-Object System.Drawing.Point(18, ($script:y+2)); $lblPoll.AutoSize = $true; $sf.Controls.Add($lblPoll)
+    Add-Num 240 1 60 1 0 "pollIntervalSec"; $script:y += 26
+    $lblMv = New-Object System.Windows.Forms.Label; $lblMv.Text = (T "movePrompt"); $lblMv.Location = New-Object System.Drawing.Point(18, ($script:y+2)); $lblMv.AutoSize = $true; $sf.Controls.Add($lblMv)
+    Add-Num 240 0 100 5 0 "movePromptChance"; $script:y += 36
+    $btnReset = New-Object System.Windows.Forms.Button; $btnReset.Text = (T "reset"); $btnReset.Location = New-Object System.Drawing.Point(18, $script:y)
+    $btnReset.Size = New-Object System.Drawing.Size(170, 30); $btnReset.BackColor = [System.Drawing.Color]::FromArgb(70, 40, 35); $btnReset.FlatStyle = "Flat"
+    $btnReset.Add_Click({
+        foreach ($k in $defaultConfig.Keys) { $script:cfg[$k] = $defaultConfig[$k] }
+        Save-Config $script:cfg; Set-Autostart $script:cfg.autostart; Apply-RuntimeSettings; $sf.Close(); Open-SettingsWindow
+    })
+    $sf.Controls.Add($btnReset)
+    $btnClose = New-Object System.Windows.Forms.Button; $btnClose.Text = (T "done"); $btnClose.Location = New-Object System.Drawing.Point(240, $script:y)
+    $btnClose.Size = New-Object System.Drawing.Size(95, 30); $btnClose.BackColor = $orange; $btnClose.FlatStyle = "Flat"
+    $btnClose.Add_Click({ $sf.Close() }); $sf.Controls.Add($btnClose)
+    $script:settingsForm = $sf; $sf.Show()
+}
+$script:isDragging = $false
+$script:startCursor = [System.Drawing.Point]::Empty
+$script:startForm = [System.Drawing.Point]::Empty
+$form.Add_MouseDown({
+    param($s, $e)
+    if ($e.Button -eq "Right") { $s.Close() }
+    elseif ($e.Button -eq "Middle" -or ($e.Button -eq "Left" -and [System.Windows.Forms.Control]::ModifierKeys -eq "Control")) { Open-SettingsWindow }
+    elseif ($e.Button -eq "Left") {
+        $script:isDragging = $true
+        $script:startCursor = [System.Windows.Forms.Cursor]::Position
+        $script:startForm = $s.Location
+    }
+})
+$form.Add_MouseMove({
+    param($s, $e)
+    if ($script:isDragging) {
+        $cur = [System.Windows.Forms.Cursor]::Position
+        $nx = $script:startForm.X + ($cur.X - $script:startCursor.X)
+        $ny = $script:startForm.Y + ($cur.Y - $script:startCursor.Y)
+        $scr = [System.Windows.Forms.Screen]::FromControl($s).WorkingArea
+        $nx = [Math]::Max($scr.Left - 80, [Math]::Min($scr.Right - 100, $nx))
+        $ny = [Math]::Max($scr.Top - 80, [Math]::Min($scr.Bottom - 100, $ny))
+        $s.Location = New-Object System.Drawing.Point($nx, $ny)
+    }
+})
+$form.Add_MouseUp({
+    param($s, $e)
+    if ($e.Button -eq "Left") {
+        if ($script:isDragging) {
+            $cur = [System.Windows.Forms.Cursor]::Position
+            $moved = [Math]::Abs($cur.X - $script:startCursor.X) + [Math]::Abs($cur.Y - $script:startCursor.Y)
+            if ($moved -gt 25) { $script:state = "done"; $script:since = [DateTime]::Now; $script:customMsg = (T "thanks") }
+        }
+        $script:isDragging = $false
+    }
+})
+function Px($g, $c, $r, $color) { $b = New-Object System.Drawing.SolidBrush($color); $g.FillRectangle($b, $script:ox + $c * $script:P, $script:oy + $r * $script:P, $script:P, $script:P); $b.Dispose() }
+function Draw-Bubble($g, $text) {
+    if (-not $script:cfg.bubblesEnabled -or [string]::IsNullOrWhiteSpace($text)) { return }
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(51, 51, 51), 2)
+    $g.FillRectangle([System.Drawing.Brushes]::White, 10, 6, 250, 62); $g.DrawRectangle($pen, 10, 6, 250, 62)
+    $tail = [System.Drawing.Point[]]@((New-Object System.Drawing.Point(120, 68)), (New-Object System.Drawing.Point(140, 68)), (New-Object System.Drawing.Point(132, 84)))
+    $g.FillPolygon([System.Drawing.Brushes]::White, $tail); $g.DrawLine($pen, 120, 68, 132, 84); $g.DrawLine($pen, 140, 68, 132, 84)
+    $font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+    $fmt = New-Object System.Drawing.StringFormat; $fmt.Alignment = "Center"; $fmt.LineAlignment = "Center"
+    $g.DrawString($text, $font, [System.Drawing.Brushes]::Black, (New-Object System.Drawing.RectangleF(14, 8, 242, 58)), $fmt)
+    $pen.Dispose(); $font.Dispose(); $fmt.Dispose()
+}
+function Draw-Clawd($g, $t, $b, $dx, $eyes, $armsUp, $walk, $isCrab) {
+    $bodyColor = if ($isCrab) { $crabRed } else { $orange }
+    $script:ox = [int]((270 - 13 * $script:P) / 2) + $dx; $script:oy = 135 + $b
+    for ($r = 0; $r -lt 7; $r++) { for ($c = 2; $c -le 10; $c++) { Px $g $c $r $bodyColor } }
+    if ($isCrab) {
+        $cl = if ($armsUp) { 1 } else { 3 }
+        Px $g 0 $cl $bodyColor; Px $g 1 ($cl+1) $bodyColor; Px $g 0 ($cl-1) $bodyColor
+        Px $g 12 $cl $bodyColor; Px $g 11 ($cl+1) $bodyColor; Px $g 12 ($cl-1) $bodyColor
+    } else {
+        $ar = if ($armsUp) { 2 } else { 4 }
+        foreach ($c in 0, 1, 11, 12) { Px $g $c $ar $bodyColor }
+    }
+    $i = 0; foreach ($c in 3, 5, 7, 9) { Px $g $c 7 $bodyColor; if ($walk -and ((([int]($t * 8)) + $i) % 2 -eq 0)) { Px $g $c 8 $bodyColor }; $i++ }
+    foreach ($c in 4, 8) {
+        switch ($eyes) {
+            "open"  { Px $g $c 2 $dark; Px $g $c 3 $dark }
+            "blink" { Px $g $c 3 $dark }
+            "wide"  { Px $g $c 1 $dark; Px $g $c 2 $dark; Px $g $c 3 $dark }
+            "happy" { Px $g $c 2 $dark; Px $g ($c - 1) 3 $dark; Px $g ($c + 1) 3 $dark }
+        }
+    }
+}
+function Draw-Spark($g, $t, $b, $eyes, $rot, $pulse) {
+    $g.SmoothingMode = "AntiAlias"; $cx = 135; $cy = 185 + $b; $scale = $script:P / 6.0
+    $len = 82, 54, 72, 50, 86, 58, 70, 52, 78, 48, 68, 60
+    $jit = 0.00, 0.06, -0.05, 0.07, 0.00, -0.06, 0.05, -0.04, 0.06, 0.00, -0.07, 0.04
+    $ob = New-Object System.Drawing.SolidBrush($orange)
+    for ($i = 0; $i -lt 12; $i++) {
+        $a = $rot + $jit[$i] + $i * 2 * [Math]::PI / 12; $L = $len[$i] * $pulse * $scale
+        $dx = [Math]::Cos($a); $dy = [Math]::Sin($a); $px = -$dy; $py = $dx; $w = 11 * $scale
+        $pts = [System.Drawing.PointF[]]@(
+            (New-Object System.Drawing.PointF([float]($cx + $px * 6 * $scale), [float]($cy + $py * 6 * $scale))),
+            (New-Object System.Drawing.PointF([float]($cx + $dx * $L * 0.42 + $px * $w), [float]($cy + $dy * $L * 0.42 + $py * $w))),
+            (New-Object System.Drawing.PointF([float]($cx + $dx * $L), [float]($cy + $dy * $L))),
+            (New-Object System.Drawing.PointF([float]($cx + $dx * $L * 0.42 - $px * $w), [float]($cy + $dy * $L * 0.42 - $py * $w))),
+            (New-Object System.Drawing.PointF([float]($cx - $px * 6 * $scale), [float]($cy - $py * 6 * $scale))))
+        $g.FillPolygon($ob, $pts)
+    }
+    $rC = 22 * $scale; $g.FillEllipse($ob, [float]($cx - $rC), [float]($cy - $rC), [float]($rC * 2), [float]($rC * 2))
+    $db = New-Object System.Drawing.SolidBrush($dark); $dp = New-Object System.Drawing.Pen($dark, [float](3 * $scale))
+    foreach ($sgn in -1, 1) {
+        $ex = $cx + $sgn * 9 * $scale; $ey = $cy - 2 * $scale
+        switch ($eyes) {
+            "open"  { $g.FillEllipse($db, [float]($ex - 4*$scale), [float]($ey - 7*$scale), [float](8*$scale), [float](14*$scale)) }
+            "blink" { $g.DrawLine($dp, [float]($ex - 5*$scale), [float]$ey, [float]($ex + 5*$scale), [float]$ey) }
+            "happy" { $g.DrawArc($dp, [float]($ex - 6*$scale), [float]($ey - 4*$scale), [float](12*$scale), [float](12*$scale), 180, 180) }
+            "wide"  { $g.FillEllipse([System.Drawing.Brushes]::White, [float]($ex - 6*$scale), [float]($ey - 9*$scale), [float](12*$scale), [float](18*$scale)); $g.FillEllipse($db, [float]($ex - 2.5*$scale), [float]($ey - 3*$scale), [float](5*$scale), [float](7*$scale)) }
+        }
+    }
+    $g.SmoothingMode = "None"; $ob.Dispose(); $db.Dispose(); $dp.Dispose()
+}
+
+
+function Draw-Hat($g, $b) {
+    $white = [System.Drawing.Color]::White
+    if ($script:MASCOT -eq "spark") {
+        $s = $script:P / 6.0; $cx = 135; $cy = 185 + $b
+        $g.SmoothingMode = "AntiAlias"
+        $rb = New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml("#D32F2F")); $wb = New-Object System.Drawing.SolidBrush($white)
+        $pts = [System.Drawing.PointF[]]@(
+            (New-Object System.Drawing.PointF([float]($cx - 20 * $s), [float]($cy - 16 * $s))),
+            (New-Object System.Drawing.PointF([float]($cx + 22 * $s), [float]($cy - 16 * $s))),
+            (New-Object System.Drawing.PointF([float]($cx + 14 * $s), [float]($cy - 50 * $s))))
+        $g.FillPolygon($rb, $pts)
+        $g.FillEllipse($wb, [float]($cx - 25 * $s), [float]($cy - 23 * $s), [float](52 * $s), [float](12 * $s))
+        $g.FillEllipse($wb, [float]($cx + 8 * $s), [float]($cy - 58 * $s), [float](14 * $s), [float](14 * $s))
+        $g.SmoothingMode = "None"; $rb.Dispose(); $wb.Dispose()
+    } else {
+        $hat = if ($script:MASCOT -eq "crab") { [System.Drawing.ColorTranslator]::FromHtml("#2E9E4F") } else { [System.Drawing.ColorTranslator]::FromHtml("#D32F2F") }
+        for ($c = 2; $c -le 10; $c++) { Px $g $c 0 $white }
+        for ($c = 3; $c -le 9; $c++) { Px $g $c -1 $hat }
+        for ($c = 4; $c -le 8; $c++) { Px $g $c -2 $hat }
+        for ($c = 5; $c -le 7; $c++) { Px $g $c -3 $hat }
+        Px $g 6 -4 $white; Px $g 7 -4 $white
+    }
+}
+function Draw-Snow($g, $t) {
+    for ($i = 0; $i -lt 16; $i++) {
+        $x = (($i * 47) % 262) + 4 * [Math]::Sin($t * 1.5 + $i)
+        $y = (($t * (14 + ($i % 4) * 5)) + $i * 61) % 290
+        $sz = 2 + ($i % 3)
+        $g.FillRectangle([System.Drawing.Brushes]::White, [float]$x, [float]$y, [float]$sz, [float]$sz)
+    }
+}
+
+function Draw-Mascot($g, $t, $b, $dx, $eyes, $armsUp, $walk) {
+    if ($script:MASCOT -eq "spark") {
+        $rot = 0.0; $pulse = 1.0
+        switch ($script:state) {
+            "idle" { $rot = $t * 0.15; $pulse = 1 + 0.03 * [Math]::Sin($t * 2) }
+            "working" { $rot = $t * 1.6; $pulse = 1 + 0.06 * [Math]::Sin($t * 8) }
+            "attention" { $rot = [Math]::Sin($t * 7) * 0.2 }
+            "critical" { $rot = $t * 4.5; $pulse = 1 + 0.14 * [Math]::Sin($t * 16) }
+            "done" { $rot = $t * 3; $pulse = 1.08 }
+        }
+        Draw-Spark $g $t $b $eyes $rot $pulse
+    } else { Draw-Clawd $g $t $b $dx $eyes $armsUp $walk ($script:MASCOT -eq "crab") }
+    if ($script:cfg.newYear) { Draw-Hat $g $b }
+}
+
+$form.Add_Paint({
+    param($s, $e); $g = $e.Graphics
+    $spd = [double]$script:cfg.animSpeed; if ($script:cfg.powerSave) { $spd *= 0.5 }
+    $t = ([DateTime]::Now - $script:t0).TotalSeconds * $spd
+    if ($script:cfg.newYear) { Draw-Snow $g $t }
+    switch ($script:state) {
+        "idle" {
+            $blink = ((([int]($t * 2)) % 5) -eq 0) -and ((($t * 2) % 1) -lt 0.25)
+            $b = if ([Math]::Sin($t * 2) -gt 0) { -7 } else { 0 }
+            Draw-Mascot $g $t $b 0 $(if ($blink) { "blink" } else { "open" }) $false $false
+            if ($script:customMsg) { Draw-Bubble $g $script:customMsg }
+        }
+        "working" {
+            Draw-Mascot $g $t 0 ([int](3 * [Math]::Sin($t * 14))) "open" $false $true
+            Draw-Bubble $g $(if ($script:customMsg) { $script:customMsg } else { (T "playing") + ("." * (([int]($t * 3)) % 4)) })
+        }
+        "attention" {
+            Draw-Mascot $g $t (-[Math]::Abs([int](14 * [Math]::Sin($t * 7)))) 0 "wide" $true $false
+            Draw-Bubble $g $(if ($script:customMsg) { $script:customMsg } else { (T "cpuAlert") })
+        }
+        "critical" {
+            Draw-Mascot $g $t (-[Math]::Abs([int](22 * [Math]::Sin($t * 14)))) ([int](8 * [Math]::Sin($t * 24))) "wide" $true $true
+            Draw-Bubble $g $(if ($script:customMsg) { $script:customMsg } else { (T "critical") })
+        }
+        "done" {
+            Draw-Mascot $g $t (-[Math]::Abs([int](18 * [Math]::Sin($t * 6)))) 0 "happy" $true $false
+            Draw-Bubble $g $(if ($script:customMsg) { $script:customMsg } else { (T "good") })
+        }
+    }
+})
+
+$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $PORT)
+try { $listener.Start() } catch { [System.Windows.Forms.MessageBox]::Show(((T "portBusy") -f $PORT), "Clawd"); exit }
+
+$timer = New-Object System.Windows.Forms.Timer
+function Apply-RuntimeSettings {
+    $script:P = [int]$script:cfg.pixelSize; $script:MASCOT = [string]$script:cfg.mascot
+    $timer.Interval = if ($script:cfg.powerSave) { 120 } else { 33 }
+}
+Apply-RuntimeSettings
+
+$timer.Add_Tick({
+    if (Test-Path $settingsPath) {
+        $wt = (Get-Item $settingsPath).LastWriteTime
+        if ($wt -gt $script:lastSettingsWrite) { $script:lastSettingsWrite = $wt; $script:cfg = Load-Config; Apply-RuntimeSettings }
+    }
+    while ($listener.Pending()) {
+        $client = $listener.AcceptTcpClient()
+        try {
+            $stream = $client.GetStream(); $stream.ReadTimeout = 300
+            $buf = New-Object byte[] 2048; $n = $stream.Read($buf, 0, 2048)
+            $req = [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)
+            if ($req -match "GET /([^\s\?]+)(?:\?([^\s]+))?") {
+                $name = $Matches[1]; $qs = $Matches[2]
+                if (("idle", "working", "attention", "critical", "done") -contains $name) {
+                    $script:state = $name; $script:since = [DateTime]::Now; $script:customMsg = ""
+                    if ($qs -and $qs -match "msg=([^&]+)") { $script:customMsg = [System.Uri]::UnescapeDataString($Matches[1]) }
+                }
+            }
+            $resp = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 2`r`nConnection: close`r`n`r`nok")
+            $stream.Write($resp, 0, $resp.Length)
+        } catch { } finally { $client.Close() }
+    }
+    if ($script:state -eq "done" -and ([DateTime]::Now - $script:since).TotalSeconds -gt 4) { $script:state = "idle"; $script:customMsg = "" }
+    $form.Invalidate()
+})
+$timer.Start()
+[System.Windows.Forms.Application]::Run($form)
+$timer.Stop(); $listener.Stop()
+
+
+
