@@ -24,7 +24,7 @@ function Get-Config {
     $def = @{
         cpuEnabled = $true; cpuThreshold = 80; gpuEnabled = $true; gpuThreshold = 80
         ramEnabled = $true; ramThreshold = 80; diskEnabled = $true; diskThresholdFreePercent = 15
-        alertCooldownSec = 25; pollIntervalSec = 3; movePromptChance = 5; powerSave = $false
+        alertCooldownSec = 25; pollIntervalSec = 3; movePromptChance = 5; powerSave = $false; statsEnabled = $true; moveIntervalMin = 40
         language = "ru"; newYear = $false
     }
     if (Test-Path $settingsPath) {
@@ -36,6 +36,7 @@ function Get-Config {
     return $def
 }
 
+$codeApps = @("Arduino IDE", "arduino", "arduino_debug")
 $games = @("Mindustry", "People Playground", "PeoplePlayground", "Powder", "PowderToy", "hl2", "Terraria", "cs2", "dota2", "TslGame", "SC2_x64", "StarCraft", "BongoCat")
 $script:Q = @{
     ru = @{
@@ -61,7 +62,7 @@ function Get-Quote($name) {
     return $script:Q[$lang][$name]
 }
 
-$diskAlertedEpisode = $false; $lastAlertTime = [DateTime]::MinValue; $lastAlertWasLoad = $false
+$diskAlertedEpisode = $false; $lastAlertTime = [DateTime]::MinValue; $lastMovePrompt = [DateTime]::Now; $lastAlertWasLoad = $false
 $lastStateSent = ""; $lastMsgSent = ""; $pendingAlerts = @{}
 
 function Send-Clawd($state, $msg) {
@@ -74,20 +75,61 @@ function Send-Clawd($state, $msg) {
     } catch { }
 }
 
-function Get-GpuUsage {
+function Send-Stats($cpu, $ram, $gpu) {
+    try {
+        $gv = if ($null -ne $gpu) { [int][Math]::Round([double]$gpu) } else { "x" }
+        $uri = "$baseUrl/stats?cpu=" + [int][Math]::Round([double]$cpu) + "&ram=" + [int][Math]::Round([double]$ram) + "&gpu=$gv"
+        Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 1 | Out-Null
+    } catch { }
+}
+
+# Загрузка GPU: сначала счётчики Windows, потом запасной путь через WMI (работает и на русской Windows,
+# и на встроенной Intel HD/UHD/Iris, если драйвер отдаёт счётчики GPU Engine).
+$script:gpuMode = ""; $script:gpuSkip = 0
+function Join-GpuEngines($pairs) {
+    # $pairs: список @(имя_экземпляра, значение). Внутри одного движка суммируем процессы, между движками берём максимум (как Диспетчер задач)
+    $perEngine = @{}
+    foreach ($p in $pairs) {
+        $key = [string]$p[0]
+        if ($key -match '_luid_(.+?)_engtype') { $key = $Matches[1] }
+        $perEngine[$key] = [double]$perEngine[$key] + [double]$p[1]
+    }
+    if ($perEngine.Count -eq 0) { return $null }
+    $max = ($perEngine.Values | Measure-Object -Maximum).Maximum
+    return [Math]::Min(100, [Math]::Round($max, 1))
+}
+function Get-GpuViaCounter {
     try {
         $samples = (Get-Counter "\GPU Engine(*engtype_3D)\Utilization Percentage" -ErrorAction Stop).CounterSamples
         if (-not $samples) { return $null }
-        # суммируем процессы внутри одного движка видеокарты, а между движками берём максимум (как Диспетчер задач)
-        $perEngine = @{}
-        foreach ($smp in $samples) {
-            $key = $smp.InstanceName
-            if ($key -match '_luid_(.+?)_engtype') { $key = $Matches[1] }
-            $perEngine[$key] = [double]$perEngine[$key] + $smp.CookedValue
-        }
-        $max = ($perEngine.Values | Measure-Object -Maximum).Maximum
-        return [Math]::Min(100, [Math]::Round($max, 1))
+        return (Join-GpuEngines @($samples | ForEach-Object { , @($_.InstanceName, $_.CookedValue) }))
     } catch { return $null }
+}
+function Get-GpuViaCim {
+    try {
+        $rows = Get-CimInstance -Namespace root\cimv2 -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop |
+            Where-Object { $_.Name -match 'engtype_3D' }
+        if (-not $rows) { return $null }
+        return (Join-GpuEngines @($rows | ForEach-Object { , @($_.Name, $_.UtilizationPercentage) }))
+    } catch { return $null }
+}
+function Get-GpuUsage {
+    if ($script:gpuMode -eq "none") {
+        # драйвер не отдаёт данные: не долбим систему каждый цикл, перепроверяем редко
+        $script:gpuSkip++
+        if ($script:gpuSkip -lt 60) { return $null }
+        $script:gpuSkip = 0; $script:gpuMode = ""
+    }
+    if ($script:gpuMode -ne "cim") {
+        $v = Get-GpuViaCounter
+        if ($null -ne $v) { $script:gpuMode = "counter"; return $v }
+    }
+    if ($script:gpuMode -ne "counter") {
+        $v = Get-GpuViaCim
+        if ($null -ne $v) { $script:gpuMode = "cim"; return $v }
+    }
+    if ($script:gpuMode -eq "") { $script:gpuMode = "none"; $script:gpuSkip = 0 }
+    return $null
 }
 
 
@@ -97,15 +139,15 @@ while ($true) {
     $now = [DateTime]::Now
 
     $cpu = 0
-    if ($cfg.cpuEnabled) {
+    if ($cfg.cpuEnabled -or $cfg.statsEnabled) {
         try { $cpu = (Get-Counter "\Processor(_Total)% Processor Time" -ErrorAction Stop).CounterSamples[0].CookedValue }
         catch { $cpu = (Get-CimInstance Win32_Processor).LoadPercentage }
     }
 
-    $gpu = if ($cfg.gpuEnabled) { Get-GpuUsage } else { $null }
+    $gpu = if ($cfg.gpuEnabled -or $cfg.statsEnabled) { Get-GpuUsage } else { $null }
 
     $ramPct = 0
-    if ($cfg.ramEnabled) {
+    if ($cfg.ramEnabled -or $cfg.statsEnabled) {
         $os = Get-CimInstance Win32_OperatingSystem
         $ramPct = [Math]::Round((($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize) * 100, 1)
     }
@@ -116,6 +158,8 @@ while ($true) {
         $vol = Get-PSDrive -Name $sysDrive -ErrorAction SilentlyContinue
         if ($vol -and ($vol.Used + $vol.Free) -gt 0) { $diskFreePct = [Math]::Round(($vol.Free / ($vol.Used + $vol.Free)) * 100, 1) }
     }
+
+    if ($cfg.statsEnabled) { Send-Stats $cpu $ramPct $gpu }
 
     if ($cfg.gpuEnabled -and $null -ne $gpu -and $gpu -gt 95) { $pendingAlerts["gpu_crit"] = @{ prio = 1; state = "critical"; msg = ((Get-Quote "gpu") | Get-Random); ts = $now } } else { $pendingAlerts.Remove("gpu_crit") }
     if ($cfg.ramEnabled -and $ramPct -gt 95) { $pendingAlerts["ram_crit"] = @{ prio = 2; state = "critical"; msg = ((Get-Quote "ram") | Get-Random); ts = $now } } else { $pendingAlerts.Remove("ram_crit") }
@@ -148,11 +192,14 @@ while ($true) {
             $lastAlertWasLoad = (-not $topAlert.once)
             if ($topAlert.once) { $diskAlertedEpisode = $true; $pendingAlerts.Remove("disk") }
         } else {
-            $runningGames = Get-Process | Where-Object { $games -contains $_.ProcessName }
+            $allProcs = Get-Process
+            $runningGames = $allProcs | Where-Object { $games -contains $_.ProcessName }
+            $runningCode = $allProcs | Where-Object { $codeApps -contains $_.ProcessName }
             if ($justRecovered) { Send-Clawd "done" ""; $lastAlertWasLoad = $false }
+            elseif ($runningCode) { Send-Clawd "coding" "" }
             elseif ($runningGames) { Send-Clawd "working" "" }
             elseif ($cfg.newYear -and $cooldownOk -and (Get-Random -Minimum 1 -Maximum 101) -le 4) { Send-Clawd "idle" ((Get-Quote "newyear") | Get-Random); $lastAlertTime = $now }
-            elseif ($cooldownOk -and (Get-Random -Minimum 1 -Maximum 101) -le [int]$cfg.movePromptChance) { Send-Clawd "idle" ((Get-Quote "move") | Get-Random); $lastAlertTime = $now }
+            elseif ($cooldownOk -and (($now - $lastMovePrompt).TotalMinutes -ge [double]$cfg.moveIntervalMin) -and (Get-Random -Minimum 1 -Maximum 101) -le [int]$cfg.movePromptChance) { Send-Clawd "idle" ((Get-Quote "move") | Get-Random); $lastAlertTime = $now; $lastMovePrompt = $now }
             else { Send-Clawd "idle" "" }
         }
     }
