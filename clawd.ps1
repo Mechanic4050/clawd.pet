@@ -175,6 +175,7 @@ $script:statsForm.StartPosition = "Manual"; $script:statsForm.BackColor = $scrip
 $script:statsForm.Size = New-Object System.Drawing.Size($script:statsW, $script:statsH)
 $script:statsForm.Location = New-Object System.Drawing.Point(($wa.Right - 255), ($wa.Bottom - 56))
 [System.Windows.Forms.Form].GetProperty("DoubleBuffered", $flags).SetValue($script:statsForm, $true, $null)
+$script:statsForm.Region = New-Object System.Drawing.Region((New-Object System.Drawing.Rectangle(0, 0, $script:statsW, $script:statsH)))
 $script:sDragging = $false; $script:sStartCursor = [System.Drawing.Point]::Empty; $script:sStartForm = [System.Drawing.Point]::Empty
 $script:statsForm.Add_Paint({ param($s, $e); Draw-StatsBar $e.Graphics 0 0 })
 $script:statsForm.Add_MouseDown({
