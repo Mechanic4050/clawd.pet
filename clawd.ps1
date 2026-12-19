@@ -16,7 +16,7 @@ $defaultConfig = [ordered]@{
     diskEnabled = $true; diskThresholdFreePercent = 15
     bubblesEnabled = $true; alertCooldownSec = 25; pollIntervalSec = 3
     autostart = (Test-Path $startupShortcut); movePromptChance = 5; powerSave = $false
-    language = "ru"; newYear = $false
+    language = "ru"; newYear = $false; clickReaction = $true
     statsEnabled = $true; statsPosition = "under"; moveIntervalMin = 40
 }
 
@@ -66,6 +66,7 @@ $script:L = @{
         reset = "Сбросить по умолчанию"; done = "Готово"
         statsHeader = "Полоска нагрузки"; statsShow = "Показывать полоску"; statsWhere = "Где показывать:"; posUnder = "Под питомцем"; posWindow = "Отдельное окно"
         playing = "Играем?"; good = "Красава!"; thanks = "Спасибо!"; coding = "Кодим!"
+        pokes = "Ай!|Хихи!|Не щекочи!|Что?|Бип!"; pokeAngry = "Хватит тыкать!"; clickReaction = "Реакция на клики"
         cpuAlert = "Проц кипит руби компутер!"; critical = "КРИТИЧЕСКАЯ НАГРУЗКА!"
         portBusy = "Порт {0} занят. Возможно, Clawd уже запущен."
     }
@@ -79,6 +80,7 @@ $script:L = @{
         reset = "Reset to defaults"; done = "Done"
         statsHeader = "Load bar"; statsShow = "Show load bar"; statsWhere = "Position:"; posUnder = "Under the pet"; posWindow = "Separate window"
         playing = "Gaming?"; good = "Nice one!"; thanks = "Thanks!"; coding = "Coding!"
+        pokes = "Ouch!|Hehe!|That tickles!|What?|Beep!"; pokeAngry = "Stop poking me!"; clickReaction = "React to clicks"
         cpuAlert = "CPU is boiling, turn the computer off!"; critical = "CRITICAL LOAD!"
         portBusy = "Port {0} is busy. Clawd may already be running."
     }
@@ -101,6 +103,7 @@ $key = [System.Drawing.Color]::FromArgb(1, 1, 1)
 $script:state = "idle"; $script:customMsg = ""; $script:since = [DateTime]::Now
 $script:t0 = [DateTime]::Now; $script:dragX = 0; $script:dragY = 0; $script:ox = 0; $script:oy = 0
 $script:settingsForm = $null; $script:petHidden = $false
+$script:lastPoke = [DateTime]::MinValue; $script:pokeCount = 0; $script:prevState = "idle"; $script:prevMsg = ""; $script:pokeAngry = $false
 
 $form = New-Object System.Windows.Forms.Form
 $form.FormBorderStyle = "None"; $form.TopMost = $true; $form.ShowInTaskbar = $false
@@ -205,7 +208,7 @@ $script:statsForm.Add_MouseUp({ param($s, $e); if ($e.Button -eq "Left") { $scri
 function Open-SettingsWindow {
     if ($null -ne $script:settingsForm -and -not $script:settingsForm.IsDisposed) { $script:settingsForm.Activate(); return }
     $sf = New-Object System.Windows.Forms.Form
-    $sf.Text = "Clawd — " + (T "settingsTitle"); $sf.Size = New-Object System.Drawing.Size(370, 705)
+    $sf.Text = "Clawd — " + (T "settingsTitle"); $sf.Size = New-Object System.Drawing.Size(370, 730)
     $sf.FormBorderStyle = "FixedDialog"; $sf.MaximizeBox = $false; $sf.MinimizeBox = $false
     $sf.StartPosition = "CenterScreen"; $sf.BackColor = [System.Drawing.Color]::FromArgb(34, 30, 28)
     $sf.ForeColor = [System.Drawing.Color]::White; $sf.Font = New-Object System.Drawing.Font("Segoe UI", 9); $sf.TopMost = $true
@@ -276,6 +279,7 @@ function Open-SettingsWindow {
     $sf.Controls.Add($cmbS); $script:y += 32
     Add-Header (T "behavior")
     Add-Check (T "bubbles") "bubblesEnabled"; $script:y += 25
+    Add-Check (T "clickReaction") "clickReaction"; $script:y += 25
     Add-Check (T "autostart") "autostart"; $script:y += 25
     Add-Check (T "powerSave") "powerSave"; $script:y += 28
     $lblI = New-Object System.Windows.Forms.Label; $lblI.Text = (T "cooldown"); $lblI.Location = New-Object System.Drawing.Point(18, ($script:y+2)); $lblI.AutoSize = $true; $sf.Controls.Add($lblI)
@@ -334,6 +338,7 @@ $form.Add_MouseUp({
             $cur = [System.Windows.Forms.Cursor]::Position
             $moved = [Math]::Abs($cur.X - $script:startCursor.X) + [Math]::Abs($cur.Y - $script:startCursor.Y)
             if ($moved -gt 25) { $script:state = "done"; $script:since = [DateTime]::Now; $script:customMsg = (T "thanks") }
+            elseif ($e.Y -lt 285) { Start-Poke }
         }
         $script:isDragging = $false
     }
@@ -349,6 +354,18 @@ function Draw-Bubble($g, $text) {
     $fmt = New-Object System.Drawing.StringFormat; $fmt.Alignment = "Center"; $fmt.LineAlignment = "Center"
     $g.DrawString($text, $font, [System.Drawing.Brushes]::Black, (New-Object System.Drawing.RectangleF(14, 8, 242, 58)), $fmt)
     $pen.Dispose(); $font.Dispose(); $fmt.Dispose()
+}
+function Start-Poke {
+    if (-not [bool]$script:cfg.clickReaction) { return }
+    if (@("idle", "working", "coding", "done", "poke") -notcontains $script:state) { return }
+    $now = [DateTime]::Now
+    if (($now - $script:lastPoke).TotalSeconds -lt 1.5) { $script:pokeCount++ } else { $script:pokeCount = 1 }
+    $script:lastPoke = $now
+    if ($script:state -ne "poke") { $script:prevState = $script:state; $script:prevMsg = $script:customMsg }
+    $script:pokeAngry = ($script:pokeCount -ge 5)
+    if ($script:pokeAngry) { $script:pokeCount = 0; $script:customMsg = (T "pokeAngry") }
+    else { $arr = (T "pokes") -split "\|"; $script:customMsg = $arr[(Get-Random -Maximum $arr.Count)] }
+    $script:state = "poke"; $script:since = $now
 }
 function Draw-Clawd($g, $t, $b, $dx, $eyes, $armsUp, $walk, $isCrab) {
     $bodyColor = if ($isCrab) { $crabRed } else { $orange }
@@ -438,11 +455,20 @@ function Draw-Glasses($g, $b) {
         }
         $g.SmoothingMode = "None"; $pen.Dispose()
     } else {
-        foreach ($c in 4, 8) {
-            for ($x = $c - 1; $x -le $c + 1; $x++) { Px $g $x 1 $frame; Px $g $x 4 $frame }
-            Px $g ($c - 1) 2 $frame; Px $g ($c - 1) 3 $frame; Px $g ($c + 1) 2 $frame; Px $g ($c + 1) 3 $frame
+        # Очки Thug Life: # чёрный, W белый блик, . пусто
+        $rows = @(
+            "###########",
+            "#WW##.##WW#",
+            ".###...###.",
+            "..#.....#.."
+        )
+        for ($r = 0; $r -lt $rows.Count; $r++) {
+            for ($c = 0; $c -lt $rows[$r].Length; $c++) {
+                $ch = $rows[$r].Substring($c, 1)
+                if ($ch -eq '#') { Px $g (1 + $c) (1 + $r) ([System.Drawing.Color]::Black) }
+                elseif ($ch -ceq 'W') { Px $g (1 + $c) (1 + $r) ([System.Drawing.Color]::White) }
+            }
         }
-        Px $g 6 2 $frame
     }
 }
 function Draw-Snow($g, $t) {
@@ -464,10 +490,11 @@ function Draw-Mascot($g, $t, $b, $dx, $eyes, $armsUp, $walk) {
             "critical" { $rot = $t * 4.5; $pulse = 1 + 0.14 * [Math]::Sin($t * 16) }
             "done" { $rot = $t * 3; $pulse = 1.08 }
             "coding" { $rot = $t * 0.8; $pulse = 1 + 0.03 * [Math]::Sin($t * 6) }
+            "poke" { $rot = $t * 3; $pulse = 1 + 0.1 * [Math]::Sin($t * 16) }
         }
         Draw-Spark $g $t $b $eyes $rot $pulse
     } else { Draw-Clawd $g $t $b $dx $eyes $armsUp $walk ($script:MASCOT -eq "crab") }
-    if ($script:state -eq "coding") { Draw-Glasses $g $b }
+    if ($script:state -eq "coding" -or ($script:state -eq "poke" -and $script:prevState -eq "coding")) { Draw-Glasses $g $b }
     if ($script:cfg.newYear) { Draw-Hat $g $b }
 }
 
@@ -499,6 +526,12 @@ $form.Add_Paint({
             $b = if ([Math]::Sin($t * 6) -gt 0) { -3 } else { 0 }
             Draw-Mascot $g $t $b 0 "open" ((([int]($t * 6)) % 2) -eq 0) $false
             Draw-Bubble $g $(if ($script:customMsg) { $script:customMsg } else { (T "coding") })
+        }
+        "poke" {
+            $el = ([DateTime]::Now - $script:since).TotalSeconds
+            if ($script:pokeAngry) { Draw-Mascot $g $t 0 ([int](5 * [Math]::Sin($el * 30))) "wide" $true $true }
+            else { Draw-Mascot $g $t (-[int](16 * [Math]::Abs([Math]::Sin($el * 8)))) 0 "happy" $true $false }
+            Draw-Bubble $g $script:customMsg
         }
         "done" {
             Draw-Mascot $g $t (-[Math]::Abs([int](18 * [Math]::Sin($t * 6)))) 0 "happy" $true $false
@@ -552,6 +585,13 @@ $timer.Add_Tick({
             $resp = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 2`r`nConnection: close`r`n`r`nok")
             $stream.Write($resp, 0, $resp.Length)
         } catch { } finally { $client.Close() }
+    }
+    if ($script:state -eq "poke") {
+        $lim = if ($script:pokeAngry) { 2.5 } else { 1.4 }
+        if (([DateTime]::Now - $script:since).TotalSeconds -gt $lim) {
+            if ($script:prevState -eq "done") { $script:state = "idle"; $script:customMsg = "" } else { $script:state = $script:prevState; $script:customMsg = $script:prevMsg }
+            $script:since = [DateTime]::Now
+        }
     }
     if ($script:state -eq "done" -and ([DateTime]::Now - $script:since).TotalSeconds -gt 4) { $script:state = "idle"; $script:customMsg = "" }
     $form.Invalidate()

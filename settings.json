@@ -18,7 +18,8 @@
     "powerSave":  true,
     "language":  "ru",
     "newYear":  false,
-    "statsEnabled":  false,
+    "clickReaction":  true,
+    "statsEnabled":  true,
     "statsPosition":  "window",
     "moveIntervalMin":  40
 }
