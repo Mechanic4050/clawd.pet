@@ -1,7 +1,7 @@
 ﻿
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-
+#зачем ты здесь лазишь? тебе здесь ничего не нужно, всё есть в настройкахヾ(•ω•`)
 $PORT = 8765
 $baseDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $settingsPath = Join-Path $baseDir "settings.json"
@@ -18,6 +18,7 @@ $defaultConfig = [ordered]@{
     autostart = (Test-Path $startupShortcut); movePromptChance = 5; powerSave = $false
     language = "ru"; newYear = $false; clickReaction = $true
     statsEnabled = $true; statsPosition = "under"; moveIntervalMin = 40
+    calcEnabled = $true; calcHotkey = "Ctrl+Alt+C"
 }
 
 function Save-Config($cfg) {
@@ -67,11 +68,16 @@ $script:L = @{
         statsHeader = "Полоска нагрузки"; statsShow = "Показывать полоску"; statsWhere = "Где показывать:"; posUnder = "Под питомцем"; posWindow = "Отдельное окно"
         playing = "Играем?"; good = "Красава!"; thanks = "Спасибо!"; coding = "Кодим!"
         pokes = "Ай!|Хихи!|Не щекочи!|Что?|Бип!"; pokeAngry = "Хватит тыкать!"; clickReaction = "Реакция на клики"
+        calcHeader = "Калькулятор"; calcEnabled = "Режим калькулятора"; calcHotkey = "Горячая клавиша:"; calcTitle = "Калькулятор"
+        calcHotkeyTip = "Кликните по полю и нажмите сочетание: Ctrl или Alt + клавиша"
+        calcHotkeyBusy = "Это сочетание занято другой программой"; calcHotkeyBad = "Нужны Ctrl или Alt и клавиша"
+        calcErrDIV0 = "Деление на ноль"; calcErrSYNTAX = "Ошибка в выражении"; calcErrRANGE = "Слишком большое число"
+        calcErrSQRT = "Корень из отрицательного"; calcErrCOMPLEX = "Слишком сложное выражение"
         cpuAlert = "Проц кипит руби компутер!"; critical = "КРИТИЧЕСКАЯ НАГРУЗКА!"
         portBusy = "Порт {0} занят. Возможно, Clawd уже запущен."
     }
     en = @{
-        settingsTitle = "Settings"; appearance = "Appearance"; mascot = "Mascot:"; size = "Size (P):"
+        settingsTitle = "Settings"; appearance = "Appearance"; mascot = "Mascot:"; size = "Size:"
         speed = "Animation speed:"; language = "Language:"; newYear = "New Year mode (test)"
         monitoring = "Monitoring and thresholds (%)"; cpu = "CPU (threshold %)"; gpu = "GPU (threshold %)"; ram = "RAM (threshold %)"
         disk = "Disk (min. free %)"; behavior = "Behavior and power saving"
@@ -81,6 +87,11 @@ $script:L = @{
         statsHeader = "Load bar"; statsShow = "Show load bar"; statsWhere = "Position:"; posUnder = "Under the pet"; posWindow = "Separate window"
         playing = "Gaming?"; good = "Nice one!"; thanks = "Thanks!"; coding = "Coding!"
         pokes = "Ouch!|Hehe!|That tickles!|What?|Beep!"; pokeAngry = "Stop poking me!"; clickReaction = "React to clicks"
+        calcHeader = "Calculator"; calcEnabled = "Calculator mode"; calcHotkey = "Hotkey:"; calcTitle = "Calculator"
+        calcHotkeyTip = "Click the field and press a combination: Ctrl or Alt + key"
+        calcHotkeyBusy = "This combination is used by another app"; calcHotkeyBad = "Needs Ctrl or Alt plus a key"
+        calcErrDIV0 = "Division by zero"; calcErrSYNTAX = "Invalid expression"; calcErrRANGE = "Number is too large"
+        calcErrSQRT = "Square root of a negative"; calcErrCOMPLEX = "Expression is too complex"
         cpuAlert = "CPU is boiling, turn the computer off!"; critical = "CRITICAL LOAD!"
         portBusy = "Port {0} is busy. Clawd may already be running."
     }
@@ -208,7 +219,7 @@ $script:statsForm.Add_MouseUp({ param($s, $e); if ($e.Button -eq "Left") { $scri
 function Open-SettingsWindow {
     if ($null -ne $script:settingsForm -and -not $script:settingsForm.IsDisposed) { $script:settingsForm.Activate(); return }
     $sf = New-Object System.Windows.Forms.Form
-    $sf.Text = "Clawd — " + (T "settingsTitle"); $sf.Size = New-Object System.Drawing.Size(370, 730)
+    $sf.Text = "Clawd — " + (T "settingsTitle"); $sfWa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $sf.Size = New-Object System.Drawing.Size(370, [Math]::Min(830, $sfWa.Height - 20)); $sf.AutoScroll = $true
     $sf.FormBorderStyle = "FixedDialog"; $sf.MaximizeBox = $false; $sf.MinimizeBox = $false
     $sf.StartPosition = "CenterScreen"; $sf.BackColor = [System.Drawing.Color]::FromArgb(34, 30, 28)
     $sf.ForeColor = [System.Drawing.Color]::White; $sf.Font = New-Object System.Drawing.Font("Segoe UI", 9); $sf.TopMost = $true
@@ -224,7 +235,7 @@ function Open-SettingsWindow {
         $cb.Add_CheckedChanged({ param($s, $e)
             $k = $s.Tag; $script:cfg[$k] = $s.Checked
             if ($k -eq "autostart") { Set-Autostart $s.Checked }
-            Save-Config $script:cfg; Apply-RuntimeSettings
+            Save-Config $script:cfg; Apply-RuntimeSettings; Update-CalcStatusLabel
         })
         if ($keyName -eq "statsEnabled") { $script:cbStats = $cb }; $sf.Controls.Add($cb)
     }
@@ -288,6 +299,27 @@ function Open-SettingsWindow {
     Add-Num 240 1 60 1 0 "pollIntervalSec"; $script:y += 26
     $lblMv = New-Object System.Windows.Forms.Label; $lblMv.Text = (T "movePrompt"); $lblMv.Location = New-Object System.Drawing.Point(18, ($script:y+2)); $lblMv.AutoSize = $true; $sf.Controls.Add($lblMv)
     Add-Num 240 0 100 5 0 "movePromptChance"; $script:y += 36
+    Add-Header (T "calcHeader")
+    Add-Check (T "calcEnabled") "calcEnabled"; $script:y += 26
+    $lblHk = New-Object System.Windows.Forms.Label; $lblHk.Text = (T "calcHotkey"); $lblHk.Location = New-Object System.Drawing.Point(18, ($script:y+3)); $lblHk.AutoSize = $true; $sf.Controls.Add($lblHk)
+    $tbHk = New-Object System.Windows.Forms.TextBox; $tbHk.ReadOnly = $true; $tbHk.Text = [string]$script:cfg.calcHotkey; $tbHk.BorderStyle = "FixedSingle"
+    $tbHk.BackColor = [System.Drawing.Color]::FromArgb(50, 45, 42); $tbHk.ForeColor = [System.Drawing.Color]::White
+    $tbHk.Location = New-Object System.Drawing.Point(150, $script:y); $tbHk.Size = New-Object System.Drawing.Size(160, 24)
+    $tbHk.Add_KeyDown({ param($s, $e)
+        $e.Handled = $true; $e.SuppressKeyPress = $true
+        $name = $e.KeyCode.ToString()
+        if (@("ControlKey", "ShiftKey", "Menu", "LWin", "RWin", "None", "Tab", "Escape") -contains $name) { return }
+        if (-not ($e.Control -or $e.Alt)) { $script:lblCalcStatus.Text = (T "calcHotkeyBad"); return }
+        if ($name -match '^D([0-9])$') { $name = $Matches[1] }
+        $mods = @(); if ($e.Control) { $mods += "Ctrl" }; if ($e.Alt) { $mods += "Alt" }; if ($e.Shift) { $mods += "Shift" }
+        $str = (($mods + $name) -join "+")
+        if ($null -eq (ConvertFrom-Hotkey $str)) { $script:lblCalcStatus.Text = (T "calcHotkeyBad"); return }
+        $s.Text = $str; $script:cfg["calcHotkey"] = $str; Save-Config $script:cfg; Apply-RuntimeSettings; Update-CalcStatusLabel
+    })
+    $ttHk = New-Object System.Windows.Forms.ToolTip; $ttHk.SetToolTip($tbHk, (T "calcHotkeyTip"))
+    $sf.Controls.Add($tbHk); $script:y += 26
+    $script:lblCalcStatus = New-Object System.Windows.Forms.Label; $script:lblCalcStatus.ForeColor = $script:statsHot; $script:lblCalcStatus.AutoSize = $true
+    $script:lblCalcStatus.Location = New-Object System.Drawing.Point(18, $script:y); $sf.Controls.Add($script:lblCalcStatus); Update-CalcStatusLabel; $script:y += 26
     $btnReset = New-Object System.Windows.Forms.Button; $btnReset.Text = (T "reset"); $btnReset.Location = New-Object System.Drawing.Point(18, $script:y)
     $btnReset.Size = New-Object System.Drawing.Size(170, 30); $btnReset.BackColor = [System.Drawing.Color]::FromArgb(70, 40, 35); $btnReset.FlatStyle = "Flat"
     $btnReset.Add_Click({
@@ -460,7 +492,7 @@ function Draw-Glasses($g, $b) {
             "###########",
             "#WW##.##WW#",
             ".###...###.",
-            "..#.....#.."
+            "..........."
         )
         for ($r = 0; $r -lt $rows.Count; $r++) {
             for ($c = 0; $c -lt $rows[$r].Length; $c++) {
@@ -545,6 +577,331 @@ $form.Add_Paint({
     if ([bool]$script:cfg.statsEnabled -and [string]$script:cfg.statsPosition -ne "window") { Draw-StatsBar $e.Graphics 25 292 }
 })
 
+# ---------- Режим калькулятора ----------
+$script:calcForm = $null; $script:calcExpr = $null; $script:calcRes = $null; $script:calcLast = ""
+$script:calcFontRes = $null; $script:calcFontErr = $null; $script:lblCalcStatus = $null
+$script:calcHk = $null; $script:calcHkKey = $null; $script:calcHotkeyStatus = ""
+$script:calcTok = $null; $script:calcPos = 0; $script:calcDepth = 0
+
+# Безопасный разбор: собственный токенайзер и рекурсивный спуск, без Invoke-Expression.
+# Допустимы только числа, + - * / ^ % ( ), знак корня и слово sqrt. Всё остальное это ошибка ввода.
+function Read-CalcTokens($s) {
+    $toks = New-Object System.Collections.ArrayList
+    $i = 0; $n = $s.Length
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    while ($i -lt $n) {
+        $ch = $s[$i]
+        if ([char]::IsWhiteSpace($ch)) { $i++; continue }
+        $m = [regex]::Match($s.Substring($i), '^(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)')
+        if ($m.Success) {
+            $v = [double]::Parse($m.Value.Replace(",", "."), [System.Globalization.NumberStyles]::Float, $inv)
+            [void]$toks.Add(@{ t = "num"; v = $v }); $i += $m.Length; continue
+        }
+        if ($s.Substring($i).StartsWith("sqrt", [System.StringComparison]::OrdinalIgnoreCase)) { [void]$toks.Add(@{ t = "sqrt" }); $i += 4; continue }
+        switch ([int]$ch) {
+            43     { [void]$toks.Add(@{ t = "op"; v = "+" }) }
+            45     { [void]$toks.Add(@{ t = "op"; v = "-" }) }
+            0x2212 { [void]$toks.Add(@{ t = "op"; v = "-" }) }
+            42     { [void]$toks.Add(@{ t = "op"; v = "*" }) }
+            0xD7   { [void]$toks.Add(@{ t = "op"; v = "*" }) }
+            47     { [void]$toks.Add(@{ t = "op"; v = "/" }) }
+            0xF7   { [void]$toks.Add(@{ t = "op"; v = "/" }) }
+            94     { [void]$toks.Add(@{ t = "op"; v = "^" }) }
+            37     { [void]$toks.Add(@{ t = "op"; v = "%" }) }
+            40     { [void]$toks.Add(@{ t = "(" }) }
+            41     { [void]$toks.Add(@{ t = ")" }) }
+            0x221A { [void]$toks.Add(@{ t = "sqrt" }) }
+            default { throw "CALC:SYNTAX" }
+        }
+        $i++
+    }
+    return ,$toks
+}
+function Peek-CalcTok {
+    if ($script:calcPos -lt $script:calcTok.Count) { return $script:calcTok[$script:calcPos] }
+    return $null
+}
+function Enter-CalcDepth {
+    $script:calcDepth++
+    if ($script:calcDepth -gt 90) { throw "CALC:COMPLEX" }
+}
+# выражение: сложение и вычитание; "200 + 10%" означает 200 + 10% от 200
+function Parse-CalcExpr {
+    Enter-CalcDepth
+    $left = (Parse-CalcTerm).v
+    while ($true) {
+        $tk = Peek-CalcTok
+        if ($null -eq $tk -or $tk.t -ne "op" -or ($tk.v -ne "+" -and $tk.v -ne "-")) { break }
+        $script:calcPos++
+        $r = Parse-CalcTerm
+        $rv = if ($r.pct) { $left * $r.v } else { $r.v }
+        if ($tk.v -eq "+") { $left = $left + $rv } else { $left = $left - $rv }
+    }
+    $script:calcDepth--
+    return $left
+}
+function Parse-CalcTerm {
+    $a = Parse-CalcUnary
+    while ($true) {
+        $tk = Peek-CalcTok
+        if ($null -eq $tk -or $tk.t -ne "op" -or ($tk.v -ne "*" -and $tk.v -ne "/")) { break }
+        $script:calcPos++
+        $b = Parse-CalcUnary
+        if ($tk.v -eq "*") { $a = @{ v = ($a.v * $b.v); pct = $false } }
+        else {
+            if ($b.v -eq 0) { throw "CALC:DIV0" }
+            $a = @{ v = ($a.v / $b.v); pct = $false }
+        }
+    }
+    return $a
+}
+function Parse-CalcUnary {
+    Enter-CalcDepth
+    $tk = Peek-CalcTok
+    if ($null -ne $tk -and $tk.t -eq "op" -and ($tk.v -eq "-" -or $tk.v -eq "+")) {
+        $script:calcPos++
+        $x = Parse-CalcUnary
+        $res = if ($tk.v -eq "-") { @{ v = (-$x.v); pct = $x.pct } } else { $x }
+    } else { $res = Parse-CalcPower }
+    $script:calcDepth--
+    return $res
+}
+function Parse-CalcPower {
+    $b = Parse-CalcPostfix
+    $tk = Peek-CalcTok
+    if ($null -ne $tk -and $tk.t -eq "op" -and $tk.v -eq "^") {
+        $script:calcPos++
+        $e = Parse-CalcUnary
+        if ($b.v -eq 0 -and $e.v -lt 0) { throw "CALC:DIV0" }
+        $p = [Math]::Pow($b.v, $e.v)
+        if ([double]::IsNaN($p) -or [double]::IsInfinity($p)) { throw "CALC:RANGE" }
+        return @{ v = $p; pct = $false }
+    }
+    return $b
+}
+function Parse-CalcPostfix {
+    $v = Parse-CalcPrimary; $pct = $false
+    while ($true) {
+        $tk = Peek-CalcTok
+        if ($null -eq $tk -or $tk.t -ne "op" -or $tk.v -ne "%") { break }
+        $script:calcPos++; $v = $v / 100; $pct = $true
+    }
+    return @{ v = $v; pct = $pct }
+}
+function Parse-CalcPrimary {
+    Enter-CalcDepth
+    $tk = Peek-CalcTok
+    if ($null -eq $tk) { throw "CALC:SYNTAX" }
+    $script:calcPos++
+    switch ($tk.t) {
+        "num" { $v = $tk.v }
+        "(" {
+            $v = Parse-CalcExpr
+            $c = Peek-CalcTok
+            if ($null -eq $c -or $c.t -ne ")") { throw "CALC:SYNTAX" }
+            $script:calcPos++
+        }
+        "sqrt" {
+            $a = Parse-CalcPrimary
+            if ($a -lt 0) { throw "CALC:SQRT" }
+            $v = [Math]::Sqrt($a)
+        }
+        default { throw "CALC:SYNTAX" }
+    }
+    $script:calcDepth--
+    return $v
+}
+function Get-CalcValue($text) {
+    try {
+        if ($text.Length -gt 200) { throw "CALC:COMPLEX" }
+        $script:calcTok = Read-CalcTokens $text; $script:calcPos = 0; $script:calcDepth = 0
+        if ($script:calcTok.Count -eq 0) { throw "CALC:SYNTAX" }
+        $v = Parse-CalcExpr
+        if ($script:calcPos -lt $script:calcTok.Count) { throw "CALC:SYNTAX" }
+        if ([double]::IsNaN($v) -or [double]::IsInfinity($v)) { throw "CALC:RANGE" }
+        return @{ ok = $true; value = $v; err = "" }
+    } catch {
+        $m = [string]$_.Exception.Message
+        $code = if ($m -like "CALC:*") { $m.Substring(5) } else { "SYNTAX" }
+        return @{ ok = $false; value = 0.0; err = $code }
+    }
+}
+function Format-CalcValue($v) {
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $r = [double]::Parse($v.ToString("G12", $inv), $inv)
+    if ($r -eq 0) { return "0" }
+    if ([Math]::Abs($r) -ge 1e15 -or [Math]::Abs($r) -lt 1e-9) { return $r.ToString("G12", $inv) }
+    return $r.ToString("0.############", $inv)
+}
+
+function Show-CalcResult($text, $isErr) {
+    if ($isErr) { $script:calcRes.Font = $script:calcFontErr; $script:calcRes.ForeColor = $script:statsHot }
+    else { $script:calcRes.Font = $script:calcFontRes; $script:calcRes.ForeColor = $orange }
+    $script:calcRes.Text = $text
+}
+function Update-CalcPreview {
+    $txt = $script:calcExpr.Text
+    if ([string]::IsNullOrWhiteSpace($txt)) { Show-CalcResult "" $false; return }
+    $r = Get-CalcValue $txt
+    Show-CalcResult $(if ($r.ok) { Format-CalcValue $r.value } else { "" }) $false
+}
+function Invoke-CalcEnter {
+    $txt = $script:calcExpr.Text
+    if ([string]::IsNullOrWhiteSpace($txt)) { return }
+    $r = Get-CalcValue $txt
+    if (-not $r.ok) { Show-CalcResult (T ("calcErr" + $r.err)) $true; return }
+    $res = Format-CalcValue $r.value
+    if ($script:calcLast -eq $txt) {
+        # второй Enter подряд: результат становится новым выражением (TextChanged сбросит calcLast)
+        $script:calcExpr.Text = $res; $script:calcExpr.SelectionStart = $res.Length
+    } else { Show-CalcResult $res $false; $script:calcLast = $txt }
+}
+function Invoke-CalcButton($v) {
+    $tb = $script:calcExpr
+    switch -exact ($v) {
+        "C" { $tb.Text = "" }
+        "BS" {
+            if ($tb.SelectionLength -gt 0) { $tb.SelectedText = "" }
+            elseif ($tb.SelectionStart -gt 0) { $i = $tb.SelectionStart; $tb.Text = $tb.Text.Remove($i - 1, 1); $tb.SelectionStart = $i - 1 }
+        }
+        "=" { Invoke-CalcEnter }
+        default { $tb.SelectedText = $v }
+    }
+    [void]$tb.Focus()
+}
+function Open-CalcWindow {
+    if (-not [bool]$script:cfg.calcEnabled) { return }
+    if ($null -ne $script:calcForm -and -not $script:calcForm.IsDisposed) { $script:calcForm.Activate(); [void]$script:calcExpr.Focus(); return }
+    $white = [System.Drawing.Color]::White
+    $cf = New-Object System.Windows.Forms.Form
+    $cf.Text = "Clawd — " + (T "calcTitle"); $cf.ClientSize = New-Object System.Drawing.Size(268, 392)
+    $cf.FormBorderStyle = "FixedToolWindow"; $cf.StartPosition = "CenterScreen"; $cf.TopMost = $true; $cf.KeyPreview = $true
+    $cf.BackColor = [System.Drawing.Color]::FromArgb(34, 30, 28); $cf.ForeColor = $white; $cf.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $script:calcFontRes = New-Object System.Drawing.Font("Segoe UI", 15, [System.Drawing.FontStyle]::Bold)
+    $script:calcFontErr = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $tbE = New-Object System.Windows.Forms.TextBox
+    $tbE.Font = New-Object System.Drawing.Font("Segoe UI", 14); $tbE.TextAlign = "Right"; $tbE.BorderStyle = "FixedSingle"; $tbE.MaxLength = 200
+    $tbE.BackColor = [System.Drawing.Color]::FromArgb(52, 46, 43); $tbE.ForeColor = $white
+    $tbE.Location = New-Object System.Drawing.Point(12, 12); $tbE.Size = New-Object System.Drawing.Size(244, 34)
+    $tbE.Add_TextChanged({ $script:calcLast = ""; Update-CalcPreview })
+    $cf.Controls.Add($tbE); $script:calcExpr = $tbE
+    $lblR = New-Object System.Windows.Forms.Label
+    $lblR.AutoSize = $false; $lblR.TextAlign = "MiddleRight"; $lblR.BorderStyle = "FixedSingle"
+    $lblR.BackColor = [System.Drawing.Color]::FromArgb(44, 38, 35); $lblR.ForeColor = $orange; $lblR.Font = $script:calcFontRes
+    $lblR.Location = New-Object System.Drawing.Point(12, 52); $lblR.Size = New-Object System.Drawing.Size(244, 36)
+    $cf.Controls.Add($lblR); $script:calcRes = $lblR
+    $defs = @(
+        @("C", "C", 0, 0, 1, "op"), @([string][char]0x2190, "BS", 0, 1, 1, "op"), @("(", "(", 0, 2, 1, "op"), @(")", ")", 0, 3, 1, "op"),
+        @([string][char]0x221A, ([string][char]0x221A + "("), 1, 0, 1, "op"), @("^", "^", 1, 1, 1, "op"), @("%", "%", 1, 2, 1, "op"), @([string][char]0xF7, "/", 1, 3, 1, "op"),
+        @("7", "7", 2, 0, 1, "num"), @("8", "8", 2, 1, 1, "num"), @("9", "9", 2, 2, 1, "num"), @([string][char]0xD7, "*", 2, 3, 1, "op"),
+        @("4", "4", 3, 0, 1, "num"), @("5", "5", 3, 1, 1, "num"), @("6", "6", 3, 2, 1, "num"), @([string][char]0x2212, "-", 3, 3, 1, "op"),
+        @("1", "1", 4, 0, 1, "num"), @("2", "2", 4, 1, 1, "num"), @("3", "3", 4, 2, 1, "num"), @("+", "+", 4, 3, 1, "op"),
+        @("0", "0", 5, 0, 1, "num"), @(".", ".", 5, 1, 1, "num"), @("=", "=", 5, 2, 2, "eq")
+    )
+    foreach ($d in $defs) {
+        $btn = New-Object System.Windows.Forms.Button
+        $btn.Text = $d[0]; $btn.Tag = $d[1]; $btn.TabStop = $false; $btn.FlatStyle = "Flat"; $btn.FlatAppearance.BorderSize = 0
+        $btn.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold); $btn.ForeColor = $white
+        $btn.Location = New-Object System.Drawing.Point((12 + $d[3] * 62), (96 + $d[2] * 48))
+        $btn.Size = New-Object System.Drawing.Size((58 + ($d[4] - 1) * 62), 44)
+        if ($d[5] -eq "num") { $btn.BackColor = [System.Drawing.Color]::FromArgb(60, 52, 48) }
+        elseif ($d[5] -eq "eq") { $btn.BackColor = $orange }
+        else { $btn.BackColor = [System.Drawing.Color]::FromArgb(70, 40, 35) }
+        $btn.Add_Click({ param($s, $e); Invoke-CalcButton ([string]$s.Tag) })
+        $cf.Controls.Add($btn)
+    }
+    $cf.Add_KeyDown({ param($s, $e)
+        if ($e.KeyCode -eq "Escape") { $e.Handled = $true; $e.SuppressKeyPress = $true; $s.Close() }
+        elseif ($e.KeyCode -eq "Return") { $e.Handled = $true; $e.SuppressKeyPress = $true; Invoke-CalcEnter }
+        elseif ($e.Control -and $e.KeyCode -eq "L") { $e.Handled = $true; $e.SuppressKeyPress = $true; $script:calcExpr.Text = "" }
+    })
+    $cf.Add_FormClosed({ $script:calcForm = $null })
+    $script:calcForm = $cf; $cf.Show(); $cf.Activate(); [void]$tbE.Focus()
+}
+
+# ---------- Глобальная горячая клавиша ----------
+# Сочетание хранится строкой вида "Ctrl+Alt+C". Нужен Ctrl или Alt, иначе клавиша перехватывала бы обычный ввод.
+function ConvertFrom-Hotkey($str) {
+    $mods = 0; $key = $null
+    foreach ($part in ([string]$str).Split("+")) {
+        $p = $part.Trim()
+        if ($p -eq "") { return $null }
+        if ($p -match '^(ctrl|control)$') { $mods = $mods -bor 2 }
+        elseif ($p -match '^alt$') { $mods = $mods -bor 1 }
+        elseif ($p -match '^shift$') { $mods = $mods -bor 4 }
+        elseif ($null -eq $key) { $key = $p }
+        else { return $null }
+    }
+    if ($null -eq $key -or ($mods -band 3) -eq 0) { return $null }
+    if ($key -notmatch '^[A-Za-z0-9]+$') { return $null }
+    if ($key -match '^[0-9]+$') { if ($key.Length -gt 1) { return $null }; $key = "D$key" }
+    try { $k = [System.Enum]::Parse([System.Windows.Forms.Keys], $key, $true) } catch { return $null }
+    $vk = [int]$k
+    if ($vk -le 0 -or $vk -gt 254 -or (16, 17, 18, 91, 92) -contains $vk) { return $null }
+    return @{ mods = $mods; vk = $vk }
+}
+function Update-CalcStatusLabel {
+    if ($null -eq $script:lblCalcStatus -or $script:lblCalcStatus.IsDisposed) { return }
+    $script:lblCalcStatus.Text = $(switch ($script:calcHotkeyStatus) { "busy" { T "calcHotkeyBusy" } "bad" { T "calcHotkeyBad" } default { "" } })
+}
+function Update-CalcHotkey {
+    $want = if ([bool]$script:cfg.calcEnabled) { [string]$script:cfg.calcHotkey } else { "" }
+    if ($want -eq $script:calcHkKey) { return }
+    $script:calcHkKey = $want; $script:calcHotkeyStatus = ""
+    if ($null -ne $script:calcHk) { $script:calcHk.Unregister() }
+    if ($want -eq "") {
+        if ($null -ne $script:calcForm -and -not $script:calcForm.IsDisposed) { $script:calcForm.Close() }
+        return
+    }
+    $hk = ConvertFrom-Hotkey $want
+    if ($null -eq $hk) { $script:calcHotkeyStatus = "bad"; return }
+    try {
+        if ($null -eq $script:calcHk) {
+            # окно-приёмник WM_HOTKEY компилируется один раз и только если калькулятор включён
+            if (-not ([System.Management.Automation.PSTypeName]'ClawdHotKey').Type) {
+                Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+using System;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+public class ClawdHotKey : NativeWindow, IDisposable
+{
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    private const int WM_HOTKEY = 0x0312;
+    private bool registered;
+    public event EventHandler Pressed;
+    public ClawdHotKey()
+    {
+        CreateParams cp = new CreateParams();
+        cp.Parent = new IntPtr(-3);
+        CreateHandle(cp);
+    }
+    public bool Register(uint mods, uint vk)
+    {
+        Unregister();
+        registered = RegisterHotKey(Handle, 1, mods | 0x4000, vk);
+        return registered;
+    }
+    public void Unregister()
+    {
+        if (registered) { UnregisterHotKey(Handle, 1); registered = false; }
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY && Pressed != null) { Pressed(this, EventArgs.Empty); }
+        base.WndProc(ref m);
+    }
+    public void Dispose() { Unregister(); DestroyHandle(); }
+}
+"@
+            }
+            $script:calcHk = New-Object ClawdHotKey
+            $script:calcHk.add_Pressed({ try { Open-CalcWindow } catch { } })
+        }
+        if (-not $script:calcHk.Register([uint32]$hk.mods, [uint32]$hk.vk)) { $script:calcHotkeyStatus = "busy" }
+    } catch { $script:calcHotkeyStatus = "busy" }
+}
+
 $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $PORT)
 try { $listener.Start() } catch { [System.Windows.Forms.MessageBox]::Show(((T "portBusy") -f $PORT), "Clawd"); exit }
 
@@ -552,6 +909,7 @@ $timer = New-Object System.Windows.Forms.Timer
 function Apply-RuntimeSettings {
     $script:P = [int]$script:cfg.pixelSize; $script:MASCOT = [string]$script:cfg.mascot
     $timer.Interval = if ($script:cfg.powerSave) { 120 } else { 33 }
+    Update-CalcHotkey
     $wantWin = [bool]$script:cfg.statsEnabled -and ([string]$script:cfg.statsPosition -eq "window")
     if ($wantWin -and -not $script:statsForm.Visible) { $script:statsForm.Show() }
     elseif (-not $wantWin -and $script:statsForm.Visible) { $script:statsForm.Hide() }
@@ -602,7 +960,7 @@ $timer.Start()
 $ctx = New-Object System.Windows.Forms.ApplicationContext
 $form.Show()
 [System.Windows.Forms.Application]::Run($ctx)
-$timer.Stop(); $listener.Stop()
+$timer.Stop(); $listener.Stop(); if ($null -ne $script:calcHk) { $script:calcHk.Dispose() }
 
 
 

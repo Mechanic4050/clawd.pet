@@ -1,6 +1,6 @@
 ﻿{
     "mascot":  "clawd",
-    "pixelSize":  5,
+    "pixelSize":  6,
     "animSpeed":  1.2,
     "cpuEnabled":  false,
     "cpuThreshold":  90,
@@ -19,7 +19,9 @@
     "language":  "ru",
     "newYear":  false,
     "clickReaction":  true,
-    "statsEnabled":  true,
-    "statsPosition":  "window",
-    "moveIntervalMin":  40
+    "statsEnabled":  false,
+    "statsPosition":  "under",
+    "moveIntervalMin":  40,
+    "calcEnabled":  true,
+    "calcHotkey":  "Ctrl+B"
 }
